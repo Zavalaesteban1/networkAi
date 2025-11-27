@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import styled from 'styled-components';
 import { FiMail, FiLock, FiUser, FiArrowLeft } from 'react-icons/fi';
+import { API_URL } from '../config';
 
 const PageContainer = styled.div`
   min-height: 100vh;
@@ -166,7 +167,7 @@ const SignupPage: React.FC = () => {
     setLoading(true);
 
     try {
-      const response = await fetch('http://localhost:8000/auth/signup', {
+      const response = await fetch(`${API_URL}/auth/signup`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, username, password }),

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import styled from 'styled-components';
 import { FiMessageSquare, FiServer, FiActivity } from 'react-icons/fi';
+import { API_URL } from '../config';
 
 const Container = styled.div`
   padding: 40px;
@@ -206,8 +207,8 @@ const DashboardHome: React.FC = () => {
         // Fetch both in parallel
         const headers = { 'Authorization': `Bearer ${token}` };
         const [userRes, statsRes] = await Promise.all([
-          fetch('http://localhost:8000/auth/me', { headers }),
-          fetch('http://localhost:8000/stats', { headers })
+          fetch(`${API_URL}/auth/me`, { headers }),
+          fetch(`${API_URL}/stats`, { headers })
         ]);
 
         const [userData, statsData] = await Promise.all([

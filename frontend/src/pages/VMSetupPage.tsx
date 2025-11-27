@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import styled from 'styled-components';
 import { FiPlus, FiTrash, FiCheck, FiX, FiServer } from 'react-icons/fi';
+import { API_URL } from '../config';
 
 const Container = styled.div`
   padding: 40px;
@@ -217,7 +218,7 @@ const VMSetupPage: React.FC = () => {
       const token = localStorage.getItem('token');
       if (!token) return;
 
-      const response = await fetch('http://localhost:8000/vms', {
+      const response = await fetch(`${API_URL}/vms`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
 
@@ -241,7 +242,7 @@ const VMSetupPage: React.FC = () => {
         return;
       }
 
-      const response = await fetch('http://localhost:8000/vms', {
+      const response = await fetch(`${API_URL}/vms`, {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${token}`,
@@ -279,7 +280,7 @@ const VMSetupPage: React.FC = () => {
 
     try {
       const token = localStorage.getItem('token');
-      const response = await fetch(`http://localhost:8000/vms/${vmId}`, {
+      const response = await fetch(`${API_URL}/vms/${vmId}`, {
         method: 'DELETE',
         headers: { 'Authorization': `Bearer ${token}` }
       });
@@ -297,7 +298,7 @@ const VMSetupPage: React.FC = () => {
   const handleSetDefault = async (vmId: number) => {
     try {
       const token = localStorage.getItem('token');
-      const response = await fetch(`http://localhost:8000/vms/${vmId}`, {
+      const response = await fetch(`${API_URL}/vms/${vmId}`, {
         method: 'PATCH',
         headers: {
           'Authorization': `Bearer ${token}`,

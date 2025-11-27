@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { HiSparkles } from 'react-icons/hi2';
 import { HiPencil, HiTrash, HiDotsVertical, HiChevronDown, HiChatAlt2 } from 'react-icons/hi';
 import { FiServer } from 'react-icons/fi';
+import { API_URL } from '../config';
 
 interface Message {
   role: 'user' | 'assistant';
@@ -96,7 +97,7 @@ const AgentPage: React.FC = () => {
       }
 
       // Filter sessions by current VM
-      const url = `http://localhost:8000/sessions?vm_id=${selectedVM}`;
+      const url = `${API_URL}/sessions?vm_id=${selectedVM}`;
       const response = await fetch(url, {
         headers
       });
@@ -124,8 +125,8 @@ const AgentPage: React.FC = () => {
 
       // Add vm_id as query parameter to filter history by VM
       const url = selectedVM 
-        ? `http://localhost:8000/history/${session_id}?vm_id=${selectedVM}`
-        : `http://localhost:8000/history/${session_id}`;
+        ? `${API_URL}/history/${session_id}?vm_id=${selectedVM}`
+        : `${API_URL}/history/${session_id}`;
 
       const response = await fetch(url, {
         headers
@@ -171,7 +172,7 @@ const AgentPage: React.FC = () => {
       const token = localStorage.getItem('token');
       if (!token) return;
 
-      const response = await fetch('http://localhost:8000/vms', {
+      const response = await fetch(`${API_URL}/vms`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
 
@@ -246,7 +247,7 @@ const AgentPage: React.FC = () => {
       }
 
       // Call backend API with session ID and VM ID for conversation continuity
-      const response = await fetch('http://localhost:8000/execute', {
+      const response = await fetch(`${API_URL}/execute`, {
         method: 'POST',
         headers,
         body: JSON.stringify({ 
@@ -324,7 +325,7 @@ const AgentPage: React.FC = () => {
         headers['Authorization'] = `Bearer ${token}`;
       }
 
-      const response = await fetch(`http://localhost:8000/sessions/${session_id}`, {
+      const response = await fetch(`${API_URL}/sessions/${session_id}`, {
         method: 'DELETE',
         headers
       });
@@ -358,7 +359,7 @@ const AgentPage: React.FC = () => {
         headers['Authorization'] = `Bearer ${token}`;
       }
 
-      const response = await fetch(`http://localhost:8000/sessions/${session_id}/title`, {
+      const response = await fetch(`${API_URL}/sessions/${session_id}/title`, {
         method: 'PATCH',
         headers,
         body: JSON.stringify({ title: newTitle.trim() })

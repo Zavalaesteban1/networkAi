@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import styled from 'styled-components';
+import { API_URL } from '../config';
 
 const Container = styled.div`
   padding: 40px;
@@ -64,7 +65,7 @@ const ProfilePage: React.FC = () => {
           return;
         }
 
-        const response = await fetch('http://localhost:8000/auth/me', {
+        const response = await fetch(`${API_URL}/auth/me`, {
         headers: { 'Authorization': `Bearer ${token}` }
         });
         

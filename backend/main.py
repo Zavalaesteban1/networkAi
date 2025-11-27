@@ -23,10 +23,14 @@ logger = logging.getLogger(__name__)
 
 app = FastAPI(title="Network AI Agent API")
 
-# CORS middleware
+# CORS middleware - Allow production frontend
+import os
+
+ALLOWED_ORIGINS = os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",")
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
