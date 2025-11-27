@@ -38,24 +38,60 @@ const Field = styled.div`
 
 const ProfilePage: React.FC = () => {
   const [user, setUser] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const token = localStorage.getItem('token');
-    if (token) {
-      fetch('http://localhost:8000/auth/me', {
-        headers: { 'Authorization': `Bearer ${token}` }
-      })
-      .then(res => res.json())
-      .then(data => setUser(data))
-      .catch(() => {});
-    }
+    const loadProfile = async () => {
+      const token = localStorage.getItem('token');
+      if (!token) {
+        setLoading(false);
+        return;
+      }
+
+      try {
+        // Check cache first (5 minute cache for profile)
+        const cacheKey = 'profile_cache';
+        const cacheTimeKey = 'profile_cache_time';
+        const cacheTime = localStorage.getItem(cacheTimeKey);
+        const cachedData = localStorage.getItem(cacheKey);
+        
+        const now = Date.now();
+        const isCacheValid = cacheTime && cachedData && (now - parseInt(cacheTime)) < 300000; // 5 min cache
+        
+        if (isCacheValid) {
+          setUser(JSON.parse(cachedData));
+          setLoading(false);
+          return;
+        }
+
+        const response = await fetch('http://localhost:8000/auth/me', {
+          headers: { 'Authorization': `Bearer ${token}` }
+        });
+        
+        if (response.ok) {
+          const data = await response.json();
+          setUser(data);
+          // Update cache
+          localStorage.setItem(cacheKey, JSON.stringify(data));
+          localStorage.setItem(cacheTimeKey, now.toString());
+        }
+      } catch (error) {
+        console.error('Error loading profile:', error);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    loadProfile();
   }, []);
 
   return (
     <Container>
       <Header>Profile</Header>
       <Card>
-        {user ? (
+        {loading ? (
+          <p style={{ color: '#9ca3af', textAlign: 'center' }}>Loading profile...</p>
+        ) : user ? (
           <>
             <Field>
               <label>Username</label>
@@ -75,7 +111,7 @@ const ProfilePage: React.FC = () => {
             </Field>
           </>
         ) : (
-          <p>Loading...</p>
+          <p style={{ color: '#ef4444' }}>Failed to load profile</p>
         )}
       </Card>
     </Container>

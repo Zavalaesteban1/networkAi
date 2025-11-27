@@ -42,7 +42,7 @@ const VMSetupPage: React.FC = () => {
       
       <Card>
         <ComingSoon>
-          🚀 Coming Soon!
+          Coming Soon
           <p style={{ fontSize: '16px', color: '#9ca3af', marginTop: '16px' }}>
             Configure SSH credentials, VM endpoints, and connection settings
           </p>

@@ -111,26 +111,144 @@ const ActionCard = styled.a`
   }
 `;
 
+const RecentActivitySection = styled.div`
+  margin-top: 40px;
+
+  h2 {
+    font-size: 24px;
+    font-weight: 600;
+    margin-bottom: 20px;
+  }
+`;
+
+const ActivityList = styled.div`
+  background: rgba(17, 24, 39, 0.6);
+  border: 1px solid rgba(16, 185, 129, 0.2);
+  border-radius: 12px;
+  overflow: hidden;
+`;
+
+const ActivityItem = styled.div`
+  padding: 16px 20px;
+  border-bottom: 1px solid rgba(16, 185, 129, 0.1);
+  
+  &:last-child {
+    border-bottom: none;
+  }
+
+  &:hover {
+    background: rgba(16, 185, 129, 0.05);
+  }
+`;
+
+const ActivityCommand = styled.div`
+  color: #10b981;
+  font-size: 14px;
+  font-family: 'Courier New', monospace;
+  margin-bottom: 4px;
+`;
+
+const ActivityTime = styled.div`
+  color: #9ca3af;
+  font-size: 12px;
+`;
+
+const EmptyState = styled.div`
+  padding: 40px;
+  text-align: center;
+  color: #9ca3af;
+`;
+
+interface RecentActivity {
+  command: string;
+  timestamp: string;
+}
+
 const DashboardHome: React.FC = () => {
   const [username, setUsername] = useState('User');
+  const [stats, setStats] = useState({
+    total_commands: 0,
+    total_sessions: 0,
+    successful_commands: 0,
+    failed_commands: 0,
+    success_rate: 0,
+    system_status: 'Loading...',
+    recent_activity: [] as RecentActivity[]
+  });
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    // Fetch user data
-    const token = localStorage.getItem('token');
-    if (token) {
-      fetch('http://localhost:8000/auth/me', {
-        headers: { 'Authorization': `Bearer ${token}` }
-      })
-      .then(res => res.json())
-      .then(data => setUsername(data.username))
-      .catch(() => {});
-    }
+    const loadData = async () => {
+      const token = localStorage.getItem('token');
+      if (!token) {
+        setLoading(false);
+        return;
+      }
+
+      try {
+        // Check cache first (30 second cache)
+        const cacheKey = 'dashboard_cache';
+        const cacheTimeKey = 'dashboard_cache_time';
+        const cacheTime = localStorage.getItem(cacheTimeKey);
+        const cachedData = localStorage.getItem(cacheKey);
+        
+        const now = Date.now();
+        const isCacheValid = cacheTime && cachedData && (now - parseInt(cacheTime)) < 30000;
+        
+        if (isCacheValid) {
+          const cached = JSON.parse(cachedData);
+          setUsername(cached.username);
+          setStats(cached.stats);
+          setLoading(false);
+          return;
+        }
+
+        // Fetch both in parallel
+        const headers = { 'Authorization': `Bearer ${token}` };
+        const [userRes, statsRes] = await Promise.all([
+          fetch('http://localhost:8000/auth/me', { headers }),
+          fetch('http://localhost:8000/stats', { headers })
+        ]);
+
+        const [userData, statsData] = await Promise.all([
+          userRes.json(),
+          statsRes.json()
+        ]);
+
+        setUsername(userData.username);
+        setStats(statsData);
+
+        // Update cache
+        localStorage.setItem(cacheKey, JSON.stringify({
+          username: userData.username,
+          stats: statsData
+        }));
+        localStorage.setItem(cacheTimeKey, now.toString());
+        
+      } catch (error) {
+        console.error('Error loading dashboard data:', error);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    loadData();
   }, []);
+
+  if (loading) {
+    return (
+      <Container>
+        <div style={{ textAlign: 'center', padding: '60px 0', color: '#9ca3af' }}>
+          <div style={{ fontSize: '18px' }}>Loading dashboard...</div>
+        </div>
+      </Container>
+    );
+  }
 
   return (
     <Container>
       <Header>
-        <h1>Welcome back, {username}! 👋</h1>
+        <h1>Welcome back, {username}</h1>
         <p>Here's what's happening with your network today</p>
       </Header>
 
@@ -139,23 +257,33 @@ const DashboardHome: React.FC = () => {
           <StatIcon>
             <FiMessageSquare />
           </StatIcon>
-          <StatValue>0</StatValue>
-          <StatLabel>Total Commands</StatLabel>
+          <StatValue>{stats.total_commands}</StatValue>
+          <StatLabel>Total Commands Executed</StatLabel>
         </StatCard>
 
         <StatCard>
           <StatIcon>
             <FiServer />
           </StatIcon>
-          <StatValue>0</StatValue>
-          <StatLabel>Active VMs</StatLabel>
+          <StatValue>{stats.total_sessions}</StatValue>
+          <StatLabel>Total Conversations</StatLabel>
         </StatCard>
 
         <StatCard>
           <StatIcon>
             <FiActivity />
           </StatIcon>
-          <StatValue>Online</StatValue>
+          <StatValue style={{ color: stats.success_rate >= 80 ? '#10b981' : stats.success_rate >= 50 ? '#f59e0b' : '#ef4444' }}>
+            {stats.success_rate}%
+          </StatValue>
+          <StatLabel>Success Rate</StatLabel>
+        </StatCard>
+
+        <StatCard>
+          <StatIcon>
+            <FiActivity />
+          </StatIcon>
+          <StatValue>{stats.system_status}</StatValue>
           <StatLabel>System Status</StatLabel>
         </StatCard>
       </StatsGrid>
@@ -179,6 +307,26 @@ const DashboardHome: React.FC = () => {
           </ActionCard>
         </ActionsGrid>
       </QuickActions>
+
+      <RecentActivitySection>
+        <h2>Recent Activity</h2>
+        <ActivityList>
+          {stats.recent_activity.length === 0 ? (
+            <EmptyState>
+              No recent activity. Start by executing a command in the AI Agent!
+            </EmptyState>
+          ) : (
+            stats.recent_activity.map((activity, index) => (
+              <ActivityItem key={index}>
+                <ActivityCommand>{activity.command}</ActivityCommand>
+                <ActivityTime>
+                  {new Date(activity.timestamp).toLocaleString()}
+                </ActivityTime>
+              </ActivityItem>
+            ))
+          )}
+        </ActivityList>
+      </RecentActivitySection>
     </Container>
   );
 };

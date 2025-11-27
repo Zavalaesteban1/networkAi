@@ -9,9 +9,15 @@ class ClaudeService:
         self.client = Anthropic(api_key=os.getenv("CLAUDE_API_KEY"))
         self.model = "claude-sonnet-4-20250514"
 
-    def translate_to_bash(self, natural_language: str) -> str:
+    def translate_to_bash(self, natural_language: str, conversation_history: list = None) -> str:
         """
         Converts natural language command to bash command using Claude
+        with conversation history for context
+        
+        Args:
+            natural_language: The current user command
+            conversation_history: List of previous messages in format:
+                [{"role": "user", "content": "..."}, {"role": "assistant", "content": "..."}]
         """
         # If Claude API key not configured, return a mock response
         if not self.client:
@@ -25,8 +31,9 @@ class ClaudeService:
             else:
                 return "echo 'Mock mode: Claude API not configured. Add CLAUDE_API_KEY to .env'"
         
-        system_prompt = """You are a Linux bash command expert.
+        system_prompt = """You are a Linux bash command expert with conversation memory.
         Convert natural language requests into safe, correct bash commands.
+        Use the conversation history to understand context and follow-up questions.
 
         Rules:
         - Only return the bash command, nothing else
@@ -36,17 +43,31 @@ class ClaudeService:
         - For memory: use 'free -h'
         - For processes: use 'ps aux' or 'top -bn1'
         - For network: use 'ip a' or 'netstat'
+        - For hostname: use 'hostname'
         - If request is unclear, return 'echo "Please clarify your request"'
+        
+        When user asks follow-up questions:
+        - "what about X" means check X (based on previous command context)
+        - "show me more" means expand the previous command
+        - Use conversation context to understand references like "that", "it", "the vm"
         """
 
         try:
+            # Build messages array with history
+            messages = []
+            
+            # Add conversation history if provided
+            if conversation_history:
+                messages.extend(conversation_history)
+            
+            # Add current user message
+            messages.append({"role": "user", "content": natural_language})
+
             message = self.client.messages.create(
                 model=self.model,
                 max_tokens=200,
                 system=system_prompt,
-                messages=[
-                    {"role": "user", "content": natural_language}
-                ]
+                messages=messages
             )
 
             # Extract the bash command from response

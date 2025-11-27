@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Text, DateTime, Enum, Boolean, ForeignKey
+from sqlalchemy import Column, Integer, String, Text, DateTime, Enum, Boolean, ForeignKey, Index
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
 from database.connection import Base
@@ -34,18 +34,26 @@ class Conversation(Base):
     __tablename__ = "conversations"
 
     id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(Integer, ForeignKey('users.id'), nullable=True)
+    user_id = Column(Integer, ForeignKey('users.id'), nullable=True, index=True)
     session_id = Column(String(255), index=True, nullable=False)
+    session_title = Column(String(255), nullable=True)  # Custom title for the session
     role = Column(Enum(MessageRole), nullable=False)
     natural_language = Column(Text, nullable=True)
     bash_command = Column(Text, nullable=True)
     output = Column(Text, nullable=True)
     error = Column(Text, nullable=True)
     status = Column(String(50), nullable=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
     
     # Relationship to user
     user = relationship("User", back_populates="conversations")
+    
+    # Composite indexes for common queries (PERFORMANCE OPTIMIZATION)
+    __table_args__ = (
+        Index('idx_user_created', 'user_id', 'created_at'),
+        Index('idx_session_created', 'session_id', 'created_at'),
+        Index('idx_user_session', 'user_id', 'session_id'),
+    )
 
     def to_dict(self):
         return {

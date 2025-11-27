@@ -53,10 +53,10 @@ class SSHService:
         if not self.host:
             return f"Mock mode: Would execute: {command}\n(SSH not configured. Add SSH credentials to .env)", ""
         
-        if not self.client:
-            self.connect()
-
         try:
+            if not self.client:
+                self.connect()
+
             # Execute command
             stdin, stdout, stderr = self.client.exec_command(command, timeout=30)
 
@@ -67,7 +67,9 @@ class SSHService:
             return output, error
 
         except Exception as e:
-            raise Exception(f"Command execution failed: {str(e)}")
+            # Return friendly error message instead of crashing
+            error_msg = f"SSH Error: {str(e)}\n\nCommand attempted: {command}\n\nPlease check your SSH configuration in .env"
+            return "", error_msg
 
     def close(self):
         """Close SSH connection"""
