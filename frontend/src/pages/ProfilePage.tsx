@@ -42,7 +42,7 @@ const ProfilePage: React.FC = () => {
 
   useEffect(() => {
     const loadProfile = async () => {
-      const token = localStorage.getItem('token');
+    const token = localStorage.getItem('token');
       if (!token) {
         setLoading(false);
         return;
@@ -65,7 +65,7 @@ const ProfilePage: React.FC = () => {
         }
 
         const response = await fetch('http://localhost:8000/auth/me', {
-          headers: { 'Authorization': `Bearer ${token}` }
+        headers: { 'Authorization': `Bearer ${token}` }
         });
         
         if (response.ok) {
@@ -79,7 +79,7 @@ const ProfilePage: React.FC = () => {
         console.error('Error loading profile:', error);
       } finally {
         setLoading(false);
-      }
+    }
     };
 
     loadProfile();

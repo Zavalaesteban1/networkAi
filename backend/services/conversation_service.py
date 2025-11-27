@@ -10,14 +10,16 @@ class ConversationService:
         db: Session,
         session_id: str,
         natural_language: str,
-        user_id: Optional[int] = None
+        user_id: Optional[int] = None,
+        vm_id: Optional[int] = None
     ) -> Conversation:
         """Save user's natural language command"""
         conversation = Conversation(
             session_id=session_id,
             role=MessageRole.user,
             natural_language=natural_language,
-            user_id=user_id
+            user_id=user_id,
+            vm_id=vm_id
         )
         db.add(conversation)
         db.commit()
@@ -32,7 +34,8 @@ class ConversationService:
         output: str,
         error: Optional[str] = None,
         status: str = "success",
-        user_id: Optional[int] = None
+        user_id: Optional[int] = None,
+        vm_id: Optional[int] = None
     ) -> Conversation:
         """Save assistant's response with bash command and output"""
         conversation = Conversation(
@@ -42,7 +45,8 @@ class ConversationService:
             output=output,
             error=error,
             status=status,
-            user_id=user_id
+            user_id=user_id,
+            vm_id=vm_id
         )
         db.add(conversation)
         db.commit()
@@ -53,17 +57,24 @@ class ConversationService:
     def get_conversation_history(
         db: Session,
         session_id: str,
+        vm_id: Optional[int] = None,
         limit: int = 50
     ) -> List[Conversation]:
-        """Get conversation history for a session, ordered oldest to newest"""
-        return db.query(Conversation).filter(
+        """Get conversation history for a session, optionally filtered by VM"""
+        query = db.query(Conversation).filter(
             Conversation.session_id == session_id
-        ).order_by(
-            Conversation.created_at.asc()  # Changed to ascending for chronological order
+        )
+        
+        # Filter by VM if specified
+        if vm_id is not None:
+            query = query.filter(Conversation.vm_id == vm_id)
+        
+        return query.order_by(
+            Conversation.created_at.asc()  # Chronological order
         ).limit(limit).all()
 
     @staticmethod
-    def get_all_sessions(db: Session, user_id: Optional[int] = None, limit: int = 50) -> List[dict]:
+    def get_all_sessions(db: Session, user_id: Optional[int] = None, vm_id: Optional[int] = None, limit: int = 50) -> List[dict]:
         """Get all unique sessions with metadata - OPTIMIZED to prevent N+1 queries"""
         from sqlalchemy import func, case
         
@@ -90,23 +101,27 @@ class ConversationService:
         if user_id:
             query = query.filter(Conversation.user_id == user_id)
         
+        # Filter by VM if provided
+        if vm_id is not None:
+            query = query.filter(Conversation.vm_id == vm_id)
+        
         # Order by most recent activity and limit results
         results = query.order_by(func.max(Conversation.created_at).desc()).limit(limit).all()
         
         # Format results
         sessions = []
         for row in results:
-            # Use custom title if set, otherwise use first message
+                # Use custom title if set, otherwise use first message
             custom_title = row.session_title
             default_title = (
                 (row.first_message[:50] + "...") 
                 if row.first_message and len(row.first_message) > 50 
                 else (row.first_message or "New Chat")
             )
-            
+                
             sessions.append({
                 "session_id": row.session_id,
-                "title": custom_title or default_title,
+                    "title": custom_title or default_title,
                 "created_at": row.created_at.isoformat() if row.created_at else None,
                 "updated_at": row.updated_at.isoformat() if row.updated_at else None,
                 "message_count": row.message_count

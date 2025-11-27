@@ -1,11 +1,13 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { HiSparkles } from 'react-icons/hi2';
-import { HiPencil, HiTrash, HiDotsVertical } from 'react-icons/hi';
+import { HiPencil, HiTrash, HiDotsVertical, HiChevronDown, HiChatAlt2 } from 'react-icons/hi';
+import { FiServer } from 'react-icons/fi';
 
 interface Message {
   role: 'user' | 'assistant';
   content: string;
   command?: string;
+  isConversation?: boolean;  // True if this is a conversational response (no command)
 }
 
 interface SavedSession {
@@ -14,6 +16,17 @@ interface SavedSession {
   created_at: string;
   updated_at: string;
   message_count: number;
+}
+
+interface VM {
+  id: number;
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  is_default: boolean;
+  is_active: boolean;
+  created_at: string;
 }
 
 const AgentPage: React.FC = () => {
@@ -26,6 +39,10 @@ const AgentPage: React.FC = () => {
   const [openDropdown, setOpenDropdown] = useState<string | null>(null);
   const [renamingSession, setRenamingSession] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [vms, setVms] = useState<VM[]>([]);
+  const [selectedVM, setSelectedVM] = useState<number | null>(null);
+  const [showVMDropdown, setShowVMDropdown] = useState(false);
+  const vmDropdownRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const scrollToBottom = () => {
@@ -42,17 +59,24 @@ const AgentPage: React.FC = () => {
       if (openDropdown) {
         setOpenDropdown(null);
       }
+      
+      // Close VM dropdown if clicking outside
+      if (showVMDropdown && vmDropdownRef.current && !vmDropdownRef.current.contains(e.target as Node)) {
+        setShowVMDropdown(false);
+      }
     };
     
     document.addEventListener('click', handleClickOutside);
     return () => document.removeEventListener('click', handleClickOutside);
-  }, [openDropdown]);
+  }, [openDropdown, showVMDropdown]);
 
-  // Load saved sessions with caching
+  // Load saved sessions with caching - filtered by current VM
   const loadSavedSessions = async (forceRefresh: boolean = false) => {
-    // Check cache first (cache for 30 seconds)
-    const cacheKey = 'sessions_cache';
-    const cacheTimeKey = 'sessions_cache_time';
+    if (selectedVM === null) return; // Don't load sessions if no VM selected
+    
+    // Check cache first (cache for 30 seconds per VM)
+    const cacheKey = `sessions_cache_vm_${selectedVM}`;
+    const cacheTimeKey = `sessions_cache_time_vm_${selectedVM}`;
     const cacheTime = localStorage.getItem(cacheTimeKey);
     const cachedData = localStorage.getItem(cacheKey);
     
@@ -71,7 +95,9 @@ const AgentPage: React.FC = () => {
         headers['Authorization'] = `Bearer ${token}`;
       }
 
-      const response = await fetch('http://localhost:8000/sessions', {
+      // Filter sessions by current VM
+      const url = `http://localhost:8000/sessions?vm_id=${selectedVM}`;
+      const response = await fetch(url, {
         headers
       });
       
@@ -87,7 +113,7 @@ const AgentPage: React.FC = () => {
     }
   };
 
-  // Load a specific conversation
+  // Load a specific conversation for the current VM
   const loadConversation = async (session_id: string) => {
     try {
       const token = localStorage.getItem('token');
@@ -96,7 +122,12 @@ const AgentPage: React.FC = () => {
         headers['Authorization'] = `Bearer ${token}`;
       }
 
-      const response = await fetch(`http://localhost:8000/history/${session_id}`, {
+      // Add vm_id as query parameter to filter history by VM
+      const url = selectedVM 
+        ? `http://localhost:8000/history/${session_id}?vm_id=${selectedVM}`
+        : `http://localhost:8000/history/${session_id}`;
+
+      const response = await fetch(url, {
         headers
       });
       
@@ -113,10 +144,14 @@ const AgentPage: React.FC = () => {
             });
           }
           if (conv.bash_command || conv.output) {
+            // Detect if this is a conversation (status = "conversation" or no bash_command)
+            const isConversation = conv.status === 'conversation' || !conv.bash_command;
+            
             loadedMessages.push({
               role: 'assistant',
               content: conv.output || 'Command executed',
-              command: conv.bash_command
+              command: conv.bash_command || undefined,
+              isConversation: isConversation
             });
           }
         });
@@ -130,21 +165,64 @@ const AgentPage: React.FC = () => {
     }
   };
 
-  // Initialize or retrieve session ID and load conversation
+  // Load available VMs
+  const loadVMs = async () => {
+    try {
+      const token = localStorage.getItem('token');
+      if (!token) return;
+
+      const response = await fetch('http://localhost:8000/vms', {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        setVms(data.vms);
+        
+        // Auto-select default VM
+        const defaultVM = data.vms.find((vm: VM) => vm.is_default);
+        if (defaultVM) {
+          setSelectedVM(defaultVM.id);
+        } else if (data.vms.length > 0) {
+          setSelectedVM(data.vms[0].id);
+        }
+      }
+    } catch (error) {
+      console.error('Error loading VMs:', error);
+    }
+  };
+
+  // Initialize VMs on mount
   useEffect(() => {
-    let currentSessionId = localStorage.getItem('current_session_id');
-    if (!currentSessionId) {
-      currentSessionId = `session_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-      localStorage.setItem('current_session_id', currentSessionId);
-    }
-    setSessionId(currentSessionId);
-    loadSavedSessions();
-    
-    // Load existing conversation if session has messages
-    if (currentSessionId) {
-      loadConversation(currentSessionId);
-    }
+    loadVMs();
+    // Note: loadSavedSessions will be called when selectedVM is set
   }, []);
+
+  // When VM changes, load or create session for that VM
+  useEffect(() => {
+    if (selectedVM === null) return;
+
+    // Clear messages when switching VMs
+    setMessages([]);
+
+    // Get or create session ID specific to this VM
+    const vmSessionKey = `session_vm_${selectedVM}`;
+    let currentSessionId = localStorage.getItem(vmSessionKey);
+    
+    if (!currentSessionId) {
+      // Create new session for this VM
+      currentSessionId = `session_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+      localStorage.setItem(vmSessionKey, currentSessionId);
+    }
+    
+    setSessionId(currentSessionId);
+    
+    // Load existing conversation for this VM's session
+    loadConversation(currentSessionId);
+    
+    // Load saved sessions for this VM
+    loadSavedSessions(true);
+  }, [selectedVM]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -167,17 +245,21 @@ const AgentPage: React.FC = () => {
         headers['Authorization'] = `Bearer ${token}`;
       }
 
-      // Call backend API with session ID for conversation continuity
+      // Call backend API with session ID and VM ID for conversation continuity
       const response = await fetch('http://localhost:8000/execute', {
         method: 'POST',
         headers,
         body: JSON.stringify({ 
           command: input,
-          session_id: sessionId 
+          session_id: sessionId,
+          vm_id: selectedVM  // Include selected VM ID
         }),
       });
 
       const data = await response.json();
+
+      // Detect if this is a conversation or command execution
+      const isConversation = data.status === 'conversation' || !data.bash_command;
 
       // Combine output and error for display
       let content = data.output || '';
@@ -191,7 +273,8 @@ const AgentPage: React.FC = () => {
       const assistantMessage: Message = {
         role: 'assistant',
         content: content,
-        command: data.bash_command,
+        command: data.bash_command || undefined,
+        isConversation: isConversation,
       };
 
       setMessages((prev) => [...prev, assistantMessage]);
@@ -210,9 +293,12 @@ const AgentPage: React.FC = () => {
   };
 
   const handleNewChat = () => {
-    // Generate new session ID
+    if (selectedVM === null) return;
+    
+    // Generate new session ID for current VM
     const newSessionId = `session_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-    localStorage.setItem('current_session_id', newSessionId);
+    const vmSessionKey = `session_vm_${selectedVM}`;
+    localStorage.setItem(vmSessionKey, newSessionId);
     setSessionId(newSessionId);
     setMessages([]);
     // No need to refresh sessions immediately - will refresh when first message is sent
@@ -439,6 +525,66 @@ const AgentPage: React.FC = () => {
               </button>
               <h1 className="text-xl font-bold text-green-500">Network AI Agent</h1>
             </div>
+            
+            {/* VM Selector - Custom Dropdown */}
+            <div className="flex items-center gap-3">
+              {vms.length > 0 && (
+                <div className="relative" ref={vmDropdownRef}>
+                  <button
+                    onClick={() => setShowVMDropdown(!showVMDropdown)}
+                    className="flex items-center gap-2 bg-gray-900 border border-green-500/30 text-white rounded-lg px-3 py-2 text-sm hover:border-green-500 transition"
+                  >
+                    <FiServer className="text-green-500" />
+                    <span>
+                      {vms.find(vm => vm.id === selectedVM)?.name || 'Select VM'}
+                    </span>
+                    <HiChevronDown className={`text-green-500 transition-transform ${showVMDropdown ? 'rotate-180' : ''}`} />
+                  </button>
+
+                  {/* Custom Dropdown Menu */}
+                  {showVMDropdown && (
+                    <div className="absolute right-0 top-full mt-2 bg-gray-800 border border-green-500/30 rounded-lg shadow-lg z-50 min-w-[250px] max-h-[400px] overflow-y-auto">
+                      {vms.map((vm) => (
+                        <button
+                          key={vm.id}
+                          onClick={() => {
+                            setSelectedVM(vm.id);
+                            setShowVMDropdown(false);
+                          }}
+                          className={`w-full text-left px-4 py-3 hover:bg-gray-700 transition flex items-start gap-3 border-b border-green-500/10 last:border-b-0 ${
+                            vm.id === selectedVM ? 'bg-green-500/20' : ''
+                          }`}
+                        >
+                          <FiServer className={`mt-1 ${vm.id === selectedVM ? 'text-green-400' : 'text-gray-400'}`} />
+                          <div className="flex-1">
+                            <div className={`font-medium ${vm.id === selectedVM ? 'text-green-400' : 'text-white'}`}>
+                              {vm.name}
+                              {vm.is_default && (
+                                <span className="ml-2 text-xs bg-green-500 text-black px-2 py-0.5 rounded">DEFAULT</span>
+                              )}
+                            </div>
+                            <div className="text-xs text-gray-400 mt-1">
+                              {vm.host}:{vm.port} • {vm.username}
+                            </div>
+                          </div>
+                          {vm.id === selectedVM && (
+                            <div className="text-green-400 mt-1">✓</div>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              {vms.length === 0 && (
+                <a
+                  href="/dashboard/vm-setup"
+                  className="text-sm text-yellow-500 border border-yellow-500/30 px-3 py-2 rounded-lg hover:bg-yellow-500/10 transition"
+                >
+                  ⚠️ No VMs configured - Add one
+                </a>
+              )}
+            </div>
           </div>
         </div>
 
@@ -451,13 +597,23 @@ const AgentPage: React.FC = () => {
               <HiSparkles size={48} className="text-green-500" />
             </div>
             <p className="text-xl mb-4 font-semibold text-white">Welcome to Network AI Agent</p>
-            <p className="text-lg">Type a command to get started</p>
-            <div className="mt-8 space-y-2">
-              <p className="text-sm text-gray-500">Example commands:</p>
-              <div className="flex flex-wrap justify-center gap-2 mt-3">
-                <span className="px-3 py-1 bg-green-500/10 border border-green-500/30 rounded-full text-sm text-green-500">Show disk usage</span>
-                <span className="px-3 py-1 bg-green-500/10 border border-green-500/30 rounded-full text-sm text-green-500">List processes</span>
-                <span className="px-3 py-1 bg-green-500/10 border border-green-500/30 rounded-full text-sm text-green-500">Check memory</span>
+            <p className="text-lg">Execute commands or have conversations with AI</p>
+            <div className="mt-8 space-y-4">
+              <div>
+                <p className="text-sm text-gray-500 mb-2">Execute commands:</p>
+                <div className="flex flex-wrap justify-center gap-2">
+                  <span className="px-3 py-1 bg-green-500/10 border border-green-500/30 rounded-full text-sm text-green-500">Show disk usage</span>
+                  <span className="px-3 py-1 bg-green-500/10 border border-green-500/30 rounded-full text-sm text-green-500">List processes</span>
+                  <span className="px-3 py-1 bg-green-500/10 border border-green-500/30 rounded-full text-sm text-green-500">Check memory</span>
+                </div>
+              </div>
+              <div>
+                <p className="text-sm text-gray-500 mb-2">Ask questions:</p>
+                <div className="flex flex-wrap justify-center gap-2">
+                  <span className="px-3 py-1 bg-green-500/10 border border-green-500/30 rounded-full text-sm text-green-500">What does this mean?</span>
+                  <span className="px-3 py-1 bg-green-500/10 border border-green-500/30 rounded-full text-sm text-green-500">Why is that high?</span>
+                  <span className="px-3 py-1 bg-green-500/10 border border-green-500/30 rounded-full text-sm text-green-500">Explain this</span>
+                </div>
               </div>
             </div>
           </div>
@@ -475,12 +631,94 @@ const AgentPage: React.FC = () => {
                       : 'bg-gray-900 text-white border-green-500/30'
                   }`}
                 >
-                  {msg.command && (
-                    <div className="bg-black/50 p-2 rounded mb-2 font-mono text-sm text-green-400 border border-green-500/30">
+                  {/* Show command box only for command executions */}
+                  {msg.command && !msg.isConversation && (
+                    <div className="bg-black/50 p-2 rounded mb-3 font-mono text-sm text-green-400 border border-green-500/30">
                       $ {msg.command}
                     </div>
                   )}
-                  <p className="whitespace-pre-wrap">{msg.content}</p>
+                  
+                  {/* Conversation indicator for AI responses */}
+                  {msg.isConversation && msg.role === 'assistant' && (
+                    <div className="flex items-center gap-2 mb-3 text-green-400 text-xs font-semibold">
+                      <HiChatAlt2 className="w-4 h-4" />
+                      <span>AI Response</span>
+                    </div>
+                  )}
+                  
+                  {/* Conversation responses - formatted nicely */}
+                  {msg.isConversation ? (
+                    <div className="leading-relaxed">
+                      {msg.content.split('\n').map((line, i) => {
+                        // Parse inline code, bold text, and regular text
+                        const parseFormattedText = (text: string) => {
+                          const parts: JSX.Element[] = [];
+                          let currentIndex = 0;
+                          const regex = /(`[^`]+`|\*\*[^*]+\*\*)/g;
+                          let match;
+
+                          while ((match = regex.exec(text)) !== null) {
+                            // Add text before the match
+                            if (match.index > currentIndex) {
+                              parts.push(<span key={`text-${currentIndex}`}>{text.slice(currentIndex, match.index)}</span>);
+                            }
+
+                            const matched = match[0];
+                            if (matched.startsWith('`') && matched.endsWith('`')) {
+                              // Inline code
+                              parts.push(
+                                <code key={`code-${match.index}`} className="bg-black/50 text-green-400 rounded px-2 py-0.5 text-sm font-mono border border-green-500/30">
+                                  {matched.slice(1, -1)}
+                                </code>
+                              );
+                            } else if (matched.startsWith('**') && matched.endsWith('**')) {
+                              // Bold text
+                              parts.push(
+                                <strong key={`bold-${match.index}`} className="text-green-400 font-semibold">
+                                  {matched.slice(2, -2)}
+                                </strong>
+                              );
+                            }
+
+                            currentIndex = match.index + matched.length;
+                          }
+
+                          // Add remaining text
+                          if (currentIndex < text.length) {
+                            parts.push(<span key={`text-${currentIndex}`}>{text.slice(currentIndex)}</span>);
+                          }
+
+                          return parts.length > 0 ? parts : text;
+                        };
+
+                        // Handle bullet points
+                        if (line.trim().startsWith('•') || line.trim().startsWith('-')) {
+                          const content = line.replace(/^[\s•-]+/, '');
+                          return (
+                            <p key={i} className="ml-4 mb-1.5 text-gray-200">
+                              <span className="text-green-400 mr-2">•</span>
+                              {parseFormattedText(content)}
+                            </p>
+                          );
+                        }
+                        
+                        // Empty lines
+                        if (!line.trim()) {
+                          return <div key={i} className="h-2" />;
+                        }
+
+                        // Regular text with formatting
+                        return (
+                          <p key={i} className="mb-2 text-gray-200">
+                            {parseFormattedText(line)}
+                          </p>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    /* Command output - monospace */
+                    <p className="whitespace-pre-wrap font-mono text-sm leading-relaxed">{msg.content}</p>
+                  )}
                 </div>
               </div>
             ))}
@@ -509,7 +747,7 @@ const AgentPage: React.FC = () => {
                 type="text"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="Type a command... (e.g., 'Show me disk usage')"
+                placeholder="Execute commands or ask questions... (e.g., 'show disk usage' or 'what does this mean?')"
                 className="flex-1 bg-gray-900 border border-green-500/30 rounded-lg px-4 py-3 text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-green-500"
                 disabled={loading}
               />

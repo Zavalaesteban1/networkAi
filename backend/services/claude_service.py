@@ -81,6 +81,93 @@ class ClaudeService:
         except Exception as e:
             raise Exception(f"Claude API error: {str(e)}")
 
+    def intelligent_response(self, user_input: str, conversation_history: list = None, last_output: str = None) -> dict:
+        """
+        Intelligently decide if user wants to execute a command or have a conversation
+        Returns: {
+            "mode": "command" or "conversation",
+            "bash_command": "..." (if mode is command),
+            "response": "..." (if mode is conversation)
+        }
+        """
+        if not self.client:
+            return {"mode": "command", "bash_command": "echo 'Mock mode'"}
+        
+        system_prompt = """You are an intelligent AI assistant that helps users with both:
+1. Executing Linux bash commands
+2. Having conversations about the results and answering questions
+
+Your task is to determine if the user wants to:
+- EXECUTE a command (like "show disk usage", "list files", "check memory")
+- HAVE A CONVERSATION (like "what does this mean?", "why is that high?", "explain this to me")
+
+Respond in JSON format:
+{
+  "mode": "command" or "conversation",
+  "bash_command": "the bash command" (only if mode is "command"),
+  "response": "conversational response" (only if mode is "conversation")
+}
+
+Rules:
+- If user asks to DO something or CHECK something → mode: "command"
+- If user asks ABOUT something, WHY, WHAT, HOW, wants EXPLANATION → mode: "conversation"
+- Questions like "what does this mean", "why", "how", "explain" → conversation
+- Commands like "show", "check", "list", "display", "get" → command
+- Follow-up questions about previous output → conversation
+- Use conversation history to understand context
+
+For commands:
+- Use safe, read-only bash commands
+- df -h for disk usage
+- free -h for memory
+- ps aux for processes
+- hostname for system name
+
+For conversations:
+- Be helpful and explain things clearly
+- Reference the previous command output if available
+- Answer questions about the data shown
+- Keep responses concise but informative"""
+
+        try:
+            messages = []
+            
+            # Add conversation history
+            if conversation_history:
+                messages.extend(conversation_history)
+            
+            # Add context about last output if available
+            context = user_input
+            if last_output:
+                context = f"Previous command output:\n{last_output[:500]}\n\nUser question: {user_input}"
+            
+            messages.append({"role": "user", "content": context})
+
+            message = self.client.messages.create(
+                model=self.model,
+                max_tokens=500,
+                system=system_prompt,
+                messages=messages
+            )
+
+            response_text = message.content[0].text.strip()
+            
+            # Parse JSON response
+            import json
+            # Remove markdown code blocks if present
+            response_text = response_text.replace("```json", "").replace("```", "").strip()
+            result = json.loads(response_text)
+            
+            # Clean bash command if present
+            if result.get("bash_command"):
+                result["bash_command"] = result["bash_command"].replace("```bash", "").replace("```", "").strip()
+            
+            return result
+
+        except Exception as e:
+            # Fallback to command mode if parsing fails
+            return {"mode": "command", "bash_command": self.translate_to_bash(user_input, conversation_history)}
+
     def test_connection(self) -> bool:
         """Test if Claude API is accessible"""
         try:

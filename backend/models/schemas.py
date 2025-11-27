@@ -25,6 +25,7 @@ class UserResponse(BaseModel):
 class CommandRequest(BaseModel):
     command: str  # Natural language command from user
     session_id: Optional[str] = None  # Optional session ID to track conversations
+    vm_id: Optional[int] = None  # Optional VM ID to execute command on
 
 class CommandResponse(BaseModel):
     natural_language: str      # Original user command
@@ -38,3 +39,36 @@ class HealthResponse(BaseModel):
     status: str
     claude_connected: bool
     ssh_connected: bool
+
+# VM schemas
+class VMCreate(BaseModel):
+    name: str  # Friendly name like "Azure VM" or "My MacBook"
+    host: str  # IP address or hostname
+    port: int = 22
+    username: str
+    password: Optional[str] = None  # Either password or ssh_key required
+    ssh_key: Optional[str] = None  # SSH private key
+    is_default: bool = False
+
+class VMUpdate(BaseModel):
+    name: Optional[str] = None
+    host: Optional[str] = None
+    port: Optional[int] = None
+    username: Optional[str] = None
+    password: Optional[str] = None
+    ssh_key: Optional[str] = None
+    is_default: Optional[bool] = None
+    is_active: Optional[bool] = None
+
+class VMResponse(BaseModel):
+    id: int
+    name: str
+    host: str
+    port: int
+    username: str
+    is_active: bool
+    is_default: bool
+    created_at: str
+
+class VMTestConnection(BaseModel):
+    vm_id: int

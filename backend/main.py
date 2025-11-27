@@ -5,14 +5,15 @@ from sqlalchemy.orm import Session
 from typing import Optional
 from models.schemas import (
     CommandRequest, CommandResponse, HealthResponse,
-    UserSignup, UserLogin, Token, UserResponse
+    UserSignup, UserLogin, Token, UserResponse,
+    VMCreate, VMUpdate, VMResponse, VMTestConnection
 )
 from services.claude_service import claude_service
 from services.ssh_service import ssh_service
 from services.conversation_service import conversation_service
 from services.auth_service import auth_service
 from database.connection import get_db
-from database.models import User, Conversation, MessageRole
+from database.models import User, Conversation, MessageRole, VirtualMachine
 import uuid
 import traceback
 import logging
@@ -139,6 +140,206 @@ async def get_current_user_info(current_user: User = Depends(get_current_user)):
     return current_user.to_dict()
 
 
+# ==================== VM MANAGEMENT ENDPOINTS ====================
+
+@app.post("/vms")
+async def create_vm(
+    vm_data: VMCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Add a new VM configuration for the current user"""
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    
+    try:
+        # If this is set as default, unset other defaults
+        if vm_data.is_default:
+            db.query(VirtualMachine).filter(
+                VirtualMachine.user_id == current_user.id,
+                VirtualMachine.is_default == True
+            ).update({"is_default": False})
+        
+        # Store password as plain text (SSH needs the actual password, not a hash)
+        # TODO: In production, use reversible encryption (AES) instead of plain text
+        # Create new VM
+        vm = VirtualMachine(
+            user_id=current_user.id,
+            name=vm_data.name,
+            host=vm_data.host,
+            port=vm_data.port,
+            username=vm_data.username,
+            password=vm_data.password,  # Store plain text password for SSH
+            ssh_key=vm_data.ssh_key,
+            is_default=vm_data.is_default
+        )
+        
+        db.add(vm)
+        db.commit()
+        db.refresh(vm)
+        
+        return {"message": "VM added successfully", "vm": vm.to_dict()}
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Error creating VM: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/vms")
+async def list_vms(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Get all VMs for the current user"""
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    
+    vms = db.query(VirtualMachine).filter(
+        VirtualMachine.user_id == current_user.id,
+        VirtualMachine.is_active == True
+    ).order_by(VirtualMachine.is_default.desc(), VirtualMachine.created_at.desc()).all()
+    
+    return {"vms": [vm.to_dict() for vm in vms]}
+
+
+@app.get("/vms/{vm_id}")
+async def get_vm(
+    vm_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Get a specific VM configuration"""
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    
+    vm = db.query(VirtualMachine).filter(
+        VirtualMachine.id == vm_id,
+        VirtualMachine.user_id == current_user.id
+    ).first()
+    
+    if not vm:
+        raise HTTPException(status_code=404, detail="VM not found")
+    
+    return vm.to_dict()
+
+
+@app.patch("/vms/{vm_id}")
+async def update_vm(
+    vm_id: int,
+    vm_data: VMUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Update a VM configuration"""
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    
+    vm = db.query(VirtualMachine).filter(
+        VirtualMachine.id == vm_id,
+        VirtualMachine.user_id == current_user.id
+    ).first()
+    
+    if not vm:
+        raise HTTPException(status_code=404, detail="VM not found")
+    
+    try:
+        # If setting as default, unset other defaults
+        if vm_data.is_default:
+            db.query(VirtualMachine).filter(
+                VirtualMachine.user_id == current_user.id,
+                VirtualMachine.id != vm_id,
+                VirtualMachine.is_default == True
+            ).update({"is_default": False})
+        
+        # Update fields
+        if vm_data.name is not None:
+            vm.name = vm_data.name
+        if vm_data.host is not None:
+            vm.host = vm_data.host
+        if vm_data.port is not None:
+            vm.port = vm_data.port
+        if vm_data.username is not None:
+            vm.username = vm_data.username
+        if vm_data.password is not None:
+            vm.password = vm_data.password  # Store plain text for SSH
+        if vm_data.ssh_key is not None:
+            vm.ssh_key = vm_data.ssh_key
+        if vm_data.is_default is not None:
+            vm.is_default = vm_data.is_default
+        if vm_data.is_active is not None:
+            vm.is_active = vm_data.is_active
+        
+        db.commit()
+        db.refresh(vm)
+        
+        return {"message": "VM updated successfully", "vm": vm.to_dict()}
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/vms/{vm_id}")
+async def delete_vm(
+    vm_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Delete a VM configuration"""
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    
+    vm = db.query(VirtualMachine).filter(
+        VirtualMachine.id == vm_id,
+        VirtualMachine.user_id == current_user.id
+    ).first()
+    
+    if not vm:
+        raise HTTPException(status_code=404, detail="VM not found")
+    
+    db.delete(vm)
+    db.commit()
+    
+    return {"message": "VM deleted successfully"}
+
+
+@app.post("/vms/test")
+async def test_vm_connection(
+    test_data: VMTestConnection,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Test connection to a VM"""
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    
+    vm = db.query(VirtualMachine).filter(
+        VirtualMachine.id == test_data.vm_id,
+        VirtualMachine.user_id == current_user.id
+    ).first()
+    
+    if not vm:
+        raise HTTPException(status_code=404, detail="VM not found")
+    
+    # Build VM config for SSH service
+    vm_config = {
+        'name': vm.name,
+        'host': vm.host,
+        'port': vm.port,
+        'username': vm.username,
+        'password': vm.password,  # Already hashed, will need to handle
+        'ssh_key': vm.ssh_key
+    }
+    
+    # Test connection
+    is_connected = ssh_service.test_connection(vm_config)
+    
+    return {
+        "success": is_connected,
+        "message": "Connection successful" if is_connected else "Connection failed",
+        "vm_name": vm.name
+    }
+
+
 @app.get("/health", response_model=HealthResponse)
 async def health_check():
     """Check if Claude and SSH are both working"""
@@ -165,14 +366,18 @@ async def execute_command(
     # Get user ID if authenticated
     user_id = current_user.id if current_user else None
     
+    # Get VM ID from request
+    vm_id = request.vm_id if hasattr(request, 'vm_id') and request.vm_id else None
+    
     # Generate or use provided session ID
     session_id = request.session_id if hasattr(request, 'session_id') and request.session_id else str(uuid.uuid4())
     
     try:
-        # Step 0: Retrieve conversation history for context
+        # Step 0: Retrieve conversation history for context (filtered by VM)
         history_records = conversation_service.get_conversation_history(
             db=db,
-            session_id=session_id
+            session_id=session_id,
+            vm_id=vm_id
         )
         
         # Format history for Claude (last 10 messages for context)
@@ -192,25 +397,114 @@ async def execute_command(
                     "content": response_content
                 })
         
-        # Save user message to database
+        # Save user message to database with VM ID
         conversation_service.save_user_message(
             db=db,
             session_id=session_id,
             natural_language=request.command,
-            user_id=user_id
+            user_id=user_id,
+            vm_id=vm_id
         )
 
-        # Step 1: Convert natural language to bash using Claude with history
-        bash_command = claude_service.translate_to_bash(request.command, conversation_history)
+        # Step 1: Get last output for context
+        last_output = None
+        if history_records:
+            # Get the most recent assistant message output
+            for record in reversed(history_records):
+                if record.output:
+                    last_output = record.output
+                    break
 
-        # Step 2: Execute bash command on Azure VM via SSH
-        output, error = ssh_service.execute_command(bash_command)
+        # Step 2: Use intelligent AI to decide: command execution or conversation
+        ai_response = claude_service.intelligent_response(
+            user_input=request.command,
+            conversation_history=conversation_history,
+            last_output=last_output
+        )
+        
+        mode = ai_response.get("mode", "command")
+
+        # Handle conversation mode (no command execution)
+        if mode == "conversation":
+            conversational_response = ai_response.get("response", "I understand your question.")
+            
+            # Save the conversational response
+            conversation_service.save_assistant_message(
+                db=db,
+                session_id=session_id,
+                bash_command="",  # No command executed
+                output=conversational_response,
+                error=None,
+                status="conversation",
+                user_id=user_id,
+                vm_id=vm_id
+            )
+            
+            return CommandResponse(
+                natural_language=request.command,
+                bash_command="",
+                output=conversational_response,
+                error=None,
+                status="conversation",
+                session_id=session_id
+            )
+        
+        # Command mode - execute bash command
+        bash_command = ai_response.get("bash_command", "echo 'No command generated'")
+
+        # Step 3: Get VM configuration
+        vm_config = None
+        if request.vm_id and current_user:
+            # Get specific VM
+            vm = db.query(VirtualMachine).filter(
+                VirtualMachine.id == request.vm_id,
+                VirtualMachine.user_id == current_user.id,
+                VirtualMachine.is_active == True
+            ).first()
+            
+            if vm:
+                vm_config = {
+                    'name': vm.name,
+                    'host': vm.host,
+                    'port': vm.port,
+                    'username': vm.username,
+                    'password': vm.password,
+                    'ssh_key': vm.ssh_key
+                }
+        elif current_user:
+            # Use default VM for this user
+            vm = db.query(VirtualMachine).filter(
+                VirtualMachine.user_id == current_user.id,
+                VirtualMachine.is_default == True,
+                VirtualMachine.is_active == True
+            ).first()
+            
+            if vm:
+                vm_config = {
+                    'name': vm.name,
+                    'host': vm.host,
+                    'port': vm.port,
+                    'username': vm.username,
+                    'password': vm.password,
+                    'ssh_key': vm.ssh_key
+                }
+        
+        # If no VM found and user is authenticated, return error
+        if current_user and not vm_config:
+            raise HTTPException(
+                status_code=404, 
+                detail="No VM configured. Please add a VM in the VM Setup page."
+            )
+
+        # Step 4: Execute bash command on selected VM via SSH
+        output, error = ssh_service.execute_command(bash_command, vm_config)
         
         # Debug logging
+        print(f"Mode: {mode}")
         print(f"SSH Output: {repr(output)}")
         print(f"SSH Error: {repr(error)}")
 
-        # Step 3: Save assistant response to database
+        # Step 5: Save assistant response to database with VM ID
         conversation_service.save_assistant_message(
             db=db,
             session_id=session_id,
@@ -218,10 +512,11 @@ async def execute_command(
             output=output or "Command executed successfully (no output)",
             error=error if error else None,
             status="error" if (error and not output) else "success",
-            user_id=user_id
+            user_id=user_id,
+            vm_id=vm_id
         )
 
-        # Step 4: Return response
+        # Step 6: Return response
         if error and not output:
             return CommandResponse(
                 natural_language=request.command,
@@ -250,13 +545,19 @@ async def execute_command(
 @app.get("/history/{session_id}")
 async def get_conversation_history(
     session_id: str,
+    vm_id: Optional[int] = None,
     db: Session = Depends(get_db)
 ):
-    """Get conversation history for a specific session"""
+    """Get conversation history for a specific session, optionally filtered by VM"""
     try:
-        conversations = conversation_service.get_conversation_history(db, session_id)
+        conversations = conversation_service.get_conversation_history(
+            db=db, 
+            session_id=session_id,
+            vm_id=vm_id
+        )
         return {
             "session_id": session_id,
+            "vm_id": vm_id,
             "conversations": [conv.to_dict() for conv in conversations]
         }
     except Exception as e:
@@ -265,13 +566,18 @@ async def get_conversation_history(
 
 @app.get("/sessions")
 async def get_all_sessions(
+    vm_id: Optional[int] = None,
     db: Session = Depends(get_db),
     current_user: dict = Depends(get_current_user_optional)
 ):
-    """Get all sessions with metadata for the current user"""
+    """Get all sessions with metadata for the current user, optionally filtered by VM"""
     try:
         user_id = current_user.get("id") if current_user else None
-        sessions = conversation_service.get_all_sessions(db, user_id=user_id)
+        sessions = conversation_service.get_all_sessions(
+            db=db, 
+            user_id=user_id,
+            vm_id=vm_id
+        )
         return {"sessions": sessions}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

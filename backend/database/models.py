@@ -18,8 +18,9 @@ class User(Base):
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     
-    # Relationship to conversations
+    # Relationships
     conversations = relationship("Conversation", back_populates="user")
+    virtual_machines = relationship("VirtualMachine", back_populates="user")
 
     def to_dict(self):
         return {
@@ -35,6 +36,7 @@ class Conversation(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey('users.id'), nullable=True, index=True)
+    vm_id = Column(Integer, ForeignKey('virtual_machines.id'), nullable=True, index=True)  # Link to specific VM
     session_id = Column(String(255), index=True, nullable=False)
     session_title = Column(String(255), nullable=True)  # Custom title for the session
     role = Column(Enum(MessageRole), nullable=False)
@@ -53,12 +55,14 @@ class Conversation(Base):
         Index('idx_user_created', 'user_id', 'created_at'),
         Index('idx_session_created', 'session_id', 'created_at'),
         Index('idx_user_session', 'user_id', 'session_id'),
+        Index('idx_vm_session', 'vm_id', 'session_id'),  # For filtering by VM
     )
 
     def to_dict(self):
         return {
             "id": self.id,
             "user_id": self.user_id,
+            "vm_id": self.vm_id,
             "session_id": self.session_id,
             "role": self.role.value,
             "natural_language": self.natural_language,
@@ -66,6 +70,39 @@ class Conversation(Base):
             "output": self.output,
             "error": self.error,
             "status": self.status,
+            "created_at": self.created_at.isoformat() if self.created_at else None
+        }
+
+
+class VirtualMachine(Base):
+    """Model for storing user's VM/server configurations"""
+    __tablename__ = "virtual_machines"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey('users.id'), nullable=False, index=True)
+    name = Column(String(100), nullable=False)  # "Azure VM 1", "My MacBook", etc.
+    host = Column(String(255), nullable=False)  # IP address or hostname
+    port = Column(Integer, default=22)
+    username = Column(String(100), nullable=False)
+    password = Column(String(255), nullable=True)  # Encrypted password
+    ssh_key = Column(Text, nullable=True)  # Encrypted SSH private key
+    is_active = Column(Boolean, default=True)
+    is_default = Column(Boolean, default=False)  # Default VM for this user
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    
+    # Relationship
+    user = relationship("User", back_populates="virtual_machines")
+    
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "user_id": self.user_id,
+            "name": self.name,
+            "host": self.host,
+            "port": self.port,
+            "username": self.username,
+            "is_active": self.is_active,
+            "is_default": self.is_default,
             "created_at": self.created_at.isoformat() if self.created_at else None
         }
 

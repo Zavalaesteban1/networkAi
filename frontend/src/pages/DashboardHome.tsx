@@ -179,7 +179,7 @@ const DashboardHome: React.FC = () => {
 
   useEffect(() => {
     const loadData = async () => {
-      const token = localStorage.getItem('token');
+    const token = localStorage.getItem('token');
       if (!token) {
         setLoading(false);
         return;
@@ -229,7 +229,7 @@ const DashboardHome: React.FC = () => {
         console.error('Error loading dashboard data:', error);
       } finally {
         setLoading(false);
-      }
+    }
     };
 
     loadData();
