@@ -6,14 +6,17 @@ from typing import Optional
 from models.schemas import (
     CommandRequest, CommandResponse, HealthResponse,
     UserSignup, UserLogin, Token, UserResponse,
-    VMCreate, VMUpdate, VMResponse, VMTestConnection
+    VMCreate, VMUpdate, VMResponse, VMTestConnection,
+    SubscriptionResponse, CheckoutSessionRequest, CheckoutSessionResponse,
+    PortalSessionResponse, UsageResponse
 )
 from services.claude_service import claude_service
 from services.ssh_service import ssh_service
 from services.conversation_service import conversation_service
 from services.auth_service import auth_service
+from services.stripe_service import StripeService
 from database.connection import get_db
-from database.models import User, Conversation, MessageRole, VirtualMachine
+from database.models import User, Conversation, MessageRole, VirtualMachine, Subscription, SubscriptionTier
 import uuid
 import traceback
 import logging
@@ -156,7 +159,46 @@ async def create_vm(
     if not current_user:
         raise HTTPException(status_code=401, detail="Not authenticated")
     
+    # Validate that either password or ssh_key is provided
+    if not vm_data.password and not vm_data.ssh_key:
+        raise HTTPException(
+            status_code=400, 
+            detail="Either password or SSH key must be provided for authentication"
+        )
+    
     try:
+        # Check subscription limits
+        subscription = db.query(Subscription).filter(
+            Subscription.user_id == current_user.id
+        ).first()
+        
+        if not subscription:
+            # Create free tier subscription for new users
+            subscription = Subscription(
+                user_id=current_user.id,
+                tier=SubscriptionTier.free,
+                commands_used_this_month=0
+            )
+            db.add(subscription)
+            db.commit()
+            db.refresh(subscription)
+        
+        # Count current VMs
+        current_vm_count = db.query(VirtualMachine).filter(
+            VirtualMachine.user_id == current_user.id,
+            VirtualMachine.is_active == True
+        ).count()
+        
+        # DEVELOPMENT MODE: Subscription limits disabled for testing
+        # TODO: Re-enable for production
+        # Check if user can add more VMs
+        # if not subscription.can_add_vm(current_vm_count):
+        #     limits = subscription.get_limits()
+        #     raise HTTPException(
+        #         status_code=403,
+        #         detail=f"VM limit reached ({limits['max_vms']} VMs). Please upgrade your subscription to add more VMs."
+        #     )
+        
         # If this is set as default, unset other defaults
         if vm_data.is_default:
             db.query(VirtualMachine).filter(
@@ -183,10 +225,14 @@ async def create_vm(
         db.refresh(vm)
         
         return {"message": "VM added successfully", "vm": vm.to_dict()}
+    except HTTPException:
+        raise
     except Exception as e:
         db.rollback()
-        logger.error(f"Error creating VM: {str(e)}")
-        raise HTTPException(status_code=500, detail=str(e))
+        import traceback
+        error_details = traceback.format_exc()
+        logger.error(f"Error creating VM: {str(e)}\n{error_details}")
+        raise HTTPException(status_code=500, detail=f"Failed to create VM: {str(e) if str(e) else 'Database error'}")
 
 
 @app.get("/vms")
@@ -370,6 +416,33 @@ async def execute_command(
     # Get user ID if authenticated
     user_id = current_user.id if current_user else None
     
+    # Check subscription limits if user is authenticated
+    if current_user:
+        subscription = db.query(Subscription).filter(
+            Subscription.user_id == current_user.id
+        ).first()
+        
+        if not subscription:
+            # Create free tier subscription for new users
+            subscription = Subscription(
+                user_id=current_user.id,
+                tier=SubscriptionTier.free,
+                commands_used_this_month=0
+            )
+            db.add(subscription)
+            db.commit()
+            db.refresh(subscription)
+        
+        # DEVELOPMENT MODE: Command limits disabled for testing
+        # TODO: Re-enable for production
+        # Check if user can execute command
+        # if not subscription.can_execute_command():
+        #     limits = subscription.get_limits()
+        #     raise HTTPException(
+        #         status_code=403,
+        #         detail=f"Monthly command limit reached ({limits['max_commands']} commands). Please upgrade your subscription."
+        #     )
+    
     # Get VM ID from request
     vm_id = request.vm_id if hasattr(request, 'vm_id') and request.vm_id else None
     
@@ -387,19 +460,27 @@ async def execute_command(
         # Format history for Claude (last 10 messages for context)
         conversation_history = []
         for record in history_records[-10:]:  # Keep last 10 messages
-            if record.natural_language:
+            if record.role == MessageRole.user:
                 # User message
                 conversation_history.append({
                     "role": "user",
                     "content": record.natural_language
                 })
-            if record.bash_command:
-                # Assistant response with command and output
-                response_content = f"Command: {record.bash_command}\nOutput: {record.output[:500] if record.output else 'No output'}"
-                conversation_history.append({
-                    "role": "assistant",
-                    "content": response_content
-                })
+            elif record.role == MessageRole.assistant:
+                # Assistant message - include command AND output for context
+                if record.status == "conversation":
+                    # Pure conversational response
+                    conversation_history.append({
+                        "role": "assistant",
+                        "content": record.output or "I understand."
+                    })
+                else:
+                    # Command execution response
+                    response_content = f"Command: {record.bash_command}\nOutput: {record.output[:500] if record.output else 'No output'}"
+                    conversation_history.append({
+                        "role": "assistant",
+                        "content": response_content
+                    })
         
         # Save user message to database with VM ID
         conversation_service.save_user_message(
@@ -519,6 +600,10 @@ async def execute_command(
             user_id=user_id,
             vm_id=vm_id
         )
+        
+        # Step 5.5: Increment usage counter for authenticated users
+        if current_user and subscription:
+            await StripeService.increment_command_usage(subscription, db)
 
         # Step 6: Return response
         if error and not output:
@@ -542,6 +627,247 @@ async def execute_command(
 
     except Exception as e:
         logger.error(f"Error in execute_command: {str(e)}")
+        logger.error(traceback.format_exc())
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/execute-multi")
+async def execute_command_multi(
+    request: dict,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_current_user)
+):
+    """
+    Execute the same command on multiple VMs simultaneously
+    Request body: {
+        "command": "natural language command",
+        "vm_ids": [1, 2, 3],
+        "session_id": "optional session id"
+    }
+    """
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    
+    user_id = current_user.id if current_user else None
+    command = request.get("command")
+    vm_ids = request.get("vm_ids", [])
+    session_id = request.get("session_id", str(uuid.uuid4()))
+    
+    if not command:
+        raise HTTPException(status_code=400, detail="Command is required")
+    
+    if not vm_ids or len(vm_ids) == 0:
+        raise HTTPException(status_code=400, detail="At least one VM must be selected")
+    
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Authentication required for multi-VM execution")
+    
+    # Get AI response once (same command for all VMs)
+    try:
+        # Step 0: Retrieve conversation history for context
+        history_records = conversation_service.get_conversation_history(
+            db=db,
+            session_id=session_id,
+            vm_id=None  # Multi-VM doesn't filter by specific VM
+        )
+        
+        # Format history for Claude (last 10 messages for context)
+        conversation_history = []
+        for record in history_records[-10:]:  # Keep last 10 messages
+            if record.role == MessageRole.user:
+                conversation_history.append({
+                    "role": "user",
+                    "content": record.natural_language
+                })
+            elif record.role == MessageRole.assistant:
+                if record.status == "conversation":
+                    conversation_history.append({
+                        "role": "assistant",
+                        "content": record.output or "I understand."
+                    })
+                else:
+                    response_content = f"Command: {record.bash_command}\nOutput: {record.output[:500] if record.output else 'No output'}"
+                    conversation_history.append({
+                        "role": "assistant",
+                        "content": response_content
+                    })
+        
+        # Get last output for context
+        last_output = None
+        if history_records:
+            for record in reversed(history_records):
+                if record.output:
+                    last_output = record.output
+                    break
+        
+        # Save user message
+        conversation_service.save_user_message(
+            db=db,
+            session_id=session_id,
+            natural_language=command,
+            user_id=user_id,
+            vm_id=None  # Multi-VM execution
+        )
+        
+        # Get AI interpretation with conversation context
+        ai_response = claude_service.intelligent_response(
+            user_input=command,
+            conversation_history=conversation_history,
+            last_output=last_output
+        )
+        
+        mode = ai_response.get("mode", "command")
+        
+        # Handle conversation mode
+        if mode == "conversation":
+            conversational_response = ai_response.get("response", "I understand your question.")
+            return {
+                "mode": "conversation",
+                "response": conversational_response,
+                "results": []
+            }
+        
+        bash_command = ai_response.get("bash_command", "echo 'No command generated'")
+        
+        # Execute on all VMs sequentially to avoid thread-safety issues
+        results = []
+        for vm_id in vm_ids:
+            try:
+                # Get VM config
+                vm = db.query(VirtualMachine).filter(
+                    VirtualMachine.id == vm_id,
+                    VirtualMachine.user_id == current_user.id,
+                    VirtualMachine.is_active == True
+                ).first()
+                
+                if not vm:
+                    results.append({
+                        "vm_id": vm_id,
+                        "vm_name": f"VM {vm_id}",
+                        "success": False,
+                        "output": "",
+                        "error": "VM not found or not accessible"
+                    })
+                    continue
+                
+                vm_config = {
+                    'name': vm.name,
+                    'host': vm.host,
+                    'port': vm.port,
+                    'username': vm.username,
+                    'password': vm.password,
+                    'ssh_key': vm.ssh_key
+                }
+                
+                # Create a new SSH client for each VM
+                import paramiko
+                from io import StringIO
+                
+                client = paramiko.SSHClient()
+                client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+                
+                # Connect with proper authentication
+                output = ""
+                error = ""
+                try:
+                    # Try SSH key first if available
+                    if vm_config.get('ssh_key') and vm_config['ssh_key'].strip():
+                        try:
+                            key = paramiko.RSAKey.from_private_key(StringIO(vm_config['ssh_key']))
+                            client.connect(
+                                hostname=vm_config['host'],
+                                port=vm_config['port'],
+                                username=vm_config['username'],
+                                pkey=key,
+                                timeout=10,
+                                look_for_keys=False,
+                                allow_agent=False
+                            )
+                        except Exception as key_error:
+                            # If key fails and password exists, try password
+                            if vm_config.get('password'):
+                                client.connect(
+                                    hostname=vm_config['host'],
+                                    port=vm_config['port'],
+                                    username=vm_config['username'],
+                                    password=vm_config['password'],
+                                    timeout=10,
+                                    look_for_keys=False,
+                                    allow_agent=False
+                                )
+                            else:
+                                raise key_error
+                    elif vm_config.get('password'):
+                        # Use password authentication
+                        client.connect(
+                            hostname=vm_config['host'],
+                            port=vm_config['port'],
+                            username=vm_config['username'],
+                            password=vm_config['password'],
+                            timeout=10,
+                            look_for_keys=False,
+                            allow_agent=False
+                        )
+                    else:
+                        raise Exception("No authentication method available (no password or SSH key)")
+                    
+                    # Execute command
+                    stdin, stdout, stderr = client.exec_command(bash_command, timeout=30)
+                    output = stdout.read().decode('utf-8')
+                    error = stderr.read().decode('utf-8')
+                    
+                    client.close()
+                    
+                except Exception as ssh_error:
+                    output = ""
+                    error = f"SSH connection error: {str(ssh_error)}"
+                    try:
+                        client.close()
+                    except:
+                        pass
+                
+                # Save result to database
+                conversation_service.save_assistant_message(
+                    db=db,
+                    session_id=session_id,
+                    bash_command=bash_command,
+                    output=output or "Command executed successfully (no output)",
+                    error=error if error else None,
+                    status="error" if (error and not output) else "success",
+                    user_id=user_id,
+                    vm_id=vm_id
+                )
+                
+                results.append({
+                    "vm_id": vm_id,
+                    "vm_name": vm.name,
+                    "success": not (error and not output),
+                    "output": output or "Command executed successfully (no output)",
+                    "error": error if error else None
+                })
+                
+            except Exception as e:
+                logger.error(f"Error executing on VM {vm_id}: {str(e)}")
+                import traceback
+                logger.error(traceback.format_exc())
+                results.append({
+                    "vm_id": vm_id,
+                    "vm_name": vm.name if vm else f"VM {vm_id}",
+                    "success": False,
+                    "output": "",
+                    "error": str(e)
+                })
+        
+        return {
+            "mode": "command",
+            "command": command,
+            "bash_command": bash_command,
+            "session_id": session_id,
+            "results": results
+        }
+        
+    except Exception as e:
+        logger.error(f"Error in execute_command_multi: {str(e)}")
         logger.error(traceback.format_exc())
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -688,6 +1014,188 @@ async def delete_session(
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# ==================== SUBSCRIPTION ENDPOINTS ====================
+
+@app.get("/subscription", response_model=SubscriptionResponse)
+async def get_subscription(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Get user's current subscription details"""
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    
+    try:
+        # Get or create subscription
+        subscription = db.query(Subscription).filter(
+            Subscription.user_id == current_user.id
+        ).first()
+        
+        if not subscription:
+            # Create free tier subscription for new users
+            subscription = Subscription(
+                user_id=current_user.id,
+                tier=SubscriptionTier.free,
+                commands_used_this_month=0
+            )
+            db.add(subscription)
+            db.commit()
+            db.refresh(subscription)
+        
+        # Return subscription with limits
+        sub_dict = subscription.to_dict()
+        sub_dict["limits"] = subscription.get_limits()
+        
+        return sub_dict
+    except Exception as e:
+        logger.error(f"Error in get_subscription: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/subscription/usage", response_model=UsageResponse)
+async def get_usage(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Get user's current usage statistics"""
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    
+    try:
+        subscription = db.query(Subscription).filter(
+            Subscription.user_id == current_user.id
+        ).first()
+        
+        if not subscription:
+            # Create free tier subscription
+            subscription = Subscription(
+                user_id=current_user.id,
+                tier=SubscriptionTier.free,
+                commands_used_this_month=0
+            )
+            db.add(subscription)
+            db.commit()
+            db.refresh(subscription)
+        
+        limits = subscription.get_limits()
+        max_commands = limits["max_commands"]
+        commands_used = subscription.commands_used_this_month
+        
+        # Calculate percentage (-1 means unlimited)
+        if max_commands == -1:
+            percentage_used = 0
+        else:
+            percentage_used = (commands_used / max_commands * 100) if max_commands > 0 else 0
+        
+        return {
+            "can_execute": subscription.can_execute_command(),
+            "commands_used": commands_used,
+            "commands_limit": max_commands,
+            "percentage_used": round(percentage_used, 1)
+        }
+    except Exception as e:
+        logger.error(f"Error in get_usage: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/subscription/checkout", response_model=CheckoutSessionResponse)
+async def create_checkout_session(
+    request: CheckoutSessionRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Create a Stripe Checkout session for subscription upgrade"""
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    
+    try:
+        # Validate tier
+        if request.tier not in ["pro", "team"]:
+            raise HTTPException(status_code=400, detail="Invalid subscription tier")
+        
+        # Get frontend URL from environment
+        frontend_url = os.getenv("FRONTEND_URL", "http://localhost:3000")
+        
+        session = await StripeService.create_checkout_session(
+            user=current_user,
+            tier=request.tier,
+            success_url=f"{frontend_url}/dashboard/profile?payment=success",
+            cancel_url=f"{frontend_url}/dashboard/pricing?payment=canceled",
+            db=db
+        )
+        
+        return session
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error in create_checkout_session: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/subscription/portal", response_model=PortalSessionResponse)
+async def create_portal_session(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Create a Stripe Customer Portal session for subscription management"""
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    
+    try:
+        frontend_url = os.getenv("FRONTEND_URL", "http://localhost:3000")
+        
+        session = await StripeService.create_portal_session(
+            user=current_user,
+            return_url=f"{frontend_url}/dashboard/profile"
+        )
+        
+        return session
+    except Exception as e:
+        logger.error(f"Error in create_portal_session: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/webhooks/stripe")
+async def stripe_webhook(
+    request: dict,
+    db: Session = Depends(get_db)
+):
+    """Handle Stripe webhook events"""
+    try:
+        import stripe
+        
+        # Get the webhook signature
+        # In production, you should verify the webhook signature
+        # sig_header = request.headers.get('stripe-signature')
+        # event = stripe.Webhook.construct_event(payload, sig_header, webhook_secret)
+        
+        event_type = request.get("type")
+        event_data = request.get("data", {}).get("object", {})
+        
+        logger.info(f"Received Stripe webhook: {event_type}")
+        
+        if event_type == "checkout.session.completed":
+            # Payment successful, subscription created
+            subscription_id = event_data.get("subscription")
+            if subscription_id:
+                subscription = stripe.Subscription.retrieve(subscription_id)
+                await StripeService.handle_subscription_created(subscription, db)
+        
+        elif event_type == "customer.subscription.created":
+            await StripeService.handle_subscription_created(event_data, db)
+        
+        elif event_type == "customer.subscription.updated":
+            await StripeService.handle_subscription_updated(event_data, db)
+        
+        elif event_type == "customer.subscription.deleted":
+            await StripeService.handle_subscription_deleted(event_data, db)
+        
+        return {"status": "success"}
+    except Exception as e:
+        logger.error(f"Error in stripe_webhook: {str(e)}")
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.on_event("shutdown")

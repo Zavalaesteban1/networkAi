@@ -8,6 +8,7 @@ import DashboardPage from './pages/DashboardPage';
 import DashboardHome from './pages/DashboardHome';
 import ProfilePage from './pages/ProfilePage';
 import VMSetupPage from './pages/VMSetupPage';
+import PricingPage from './pages/PricingPage';
 import './app.css';
 
 function App() {
@@ -24,6 +25,7 @@ function App() {
           <Route path="agent" element={<AgentPage />} />
           <Route path="profile" element={<ProfilePage />} />
           <Route path="vm-setup" element={<VMSetupPage />} />
+          <Route path="pricing" element={<PricingPage />} />
         </Route>
       </Routes>
     </Router>

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Text, DateTime, Enum, Boolean, ForeignKey, Index
+from sqlalchemy import Column, Integer, String, Text, DateTime, Enum, Boolean, ForeignKey, Index, Float
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
 from database.connection import Base
@@ -8,6 +8,17 @@ class MessageRole(enum.Enum):
     user = "user"
     assistant = "assistant"
 
+class SubscriptionTier(enum.Enum):
+    free = "free"
+    pro = "pro"
+    team = "team"
+
+class SubscriptionStatus(enum.Enum):
+    active = "active"
+    canceled = "canceled"
+    past_due = "past_due"
+    trialing = "trialing"
+
 class User(Base):
     __tablename__ = "users"
 
@@ -16,11 +27,13 @@ class User(Base):
     username = Column(String(100), unique=True, index=True, nullable=False)
     hashed_password = Column(String(255), nullable=False)
     is_active = Column(Boolean, default=True)
+    stripe_customer_id = Column(String(255), unique=True, nullable=True, index=True)  # Stripe customer ID
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     
     # Relationships
     conversations = relationship("Conversation", back_populates="user")
     virtual_machines = relationship("VirtualMachine", back_populates="user")
+    subscription = relationship("Subscription", back_populates="user", uselist=False)
 
     def to_dict(self):
         return {
@@ -105,4 +118,91 @@ class VirtualMachine(Base):
             "is_default": self.is_default,
             "created_at": self.created_at.isoformat() if self.created_at else None
         }
+
+
+class Subscription(Base):
+    """Model for user subscriptions and billing"""
+    __tablename__ = "subscriptions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey('users.id'), unique=True, nullable=False, index=True)
+    tier = Column(Enum(SubscriptionTier), nullable=False, default=SubscriptionTier.free)
+    status = Column(Enum(SubscriptionStatus), nullable=False, default=SubscriptionStatus.active)
+    
+    # Stripe fields
+    stripe_subscription_id = Column(String(255), unique=True, nullable=True, index=True)
+    stripe_price_id = Column(String(255), nullable=True)  # The Stripe price ID for the plan
+    
+    # Billing dates
+    current_period_start = Column(DateTime(timezone=True), nullable=True)
+    current_period_end = Column(DateTime(timezone=True), nullable=True)
+    cancel_at_period_end = Column(Boolean, default=False)
+    
+    # Usage tracking (resets monthly)
+    commands_used_this_month = Column(Integer, default=0)
+    last_reset_date = Column(DateTime(timezone=True), server_default=func.now())
+    
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    
+    # Relationship
+    user = relationship("User", back_populates="subscription")
+    
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "user_id": self.user_id,
+            "tier": self.tier.value,
+            "status": self.status.value,
+            "commands_used_this_month": self.commands_used_this_month,
+            "current_period_start": self.current_period_start.isoformat() if self.current_period_start else None,
+            "current_period_end": self.current_period_end.isoformat() if self.current_period_end else None,
+            "cancel_at_period_end": self.cancel_at_period_end,
+            "created_at": self.created_at.isoformat() if self.created_at else None,
+            "updated_at": self.updated_at.isoformat() if self.updated_at else None
+        }
+    
+    def get_limits(self):
+        """Get usage limits for the current tier"""
+        limits = {
+            SubscriptionTier.free: {
+                "max_vms": 1,
+                "max_commands": 50,
+                "has_history": True,
+                "has_email_support": False,
+                "has_team_features": False
+            },
+            SubscriptionTier.pro: {
+                "max_vms": 10,
+                "max_commands": -1,  # Unlimited
+                "has_history": True,
+                "has_email_support": True,
+                "has_team_features": False
+            },
+            SubscriptionTier.team: {
+                "max_vms": 50,
+                "max_commands": -1,  # Unlimited
+                "has_history": True,
+                "has_email_support": True,
+                "has_team_features": True
+            }
+        }
+        return limits.get(self.tier, limits[SubscriptionTier.free])
+    
+    def can_execute_command(self):
+        """Check if user can execute another command"""
+        limits = self.get_limits()
+        max_commands = limits["max_commands"]
+        
+        # Unlimited commands
+        if max_commands == -1:
+            return True
+            
+        # Check if under limit
+        return self.commands_used_this_month < max_commands
+    
+    def can_add_vm(self, current_vm_count):
+        """Check if user can add another VM"""
+        limits = self.get_limits()
+        return current_vm_count < limits["max_vms"]
 

@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import styled from 'styled-components';
 import { FiMessageSquare, FiServer, FiActivity } from 'react-icons/fi';
+import { FaCrown, FaUsers, FaStar } from 'react-icons/fa';
+import { useNavigate } from 'react-router-dom';
 import { API_URL } from '../config';
 
 const Container = styled.div`
@@ -166,6 +168,7 @@ interface RecentActivity {
 }
 
 const DashboardHome: React.FC = () => {
+  const navigate = useNavigate();
   const [username, setUsername] = useState('User');
   const [stats, setStats] = useState({
     total_commands: 0,
@@ -176,6 +179,7 @@ const DashboardHome: React.FC = () => {
     system_status: 'Loading...',
     recent_activity: [] as RecentActivity[]
   });
+  const [subscription, setSubscription] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -204,20 +208,23 @@ const DashboardHome: React.FC = () => {
           return;
         }
 
-        // Fetch both in parallel
+        // Fetch all data in parallel
         const headers = { 'Authorization': `Bearer ${token}` };
-        const [userRes, statsRes] = await Promise.all([
+        const [userRes, statsRes, subRes] = await Promise.all([
           fetch(`${API_URL}/auth/me`, { headers }),
-          fetch(`${API_URL}/stats`, { headers })
+          fetch(`${API_URL}/stats`, { headers }),
+          fetch(`${API_URL}/subscription`, { headers })
         ]);
 
-        const [userData, statsData] = await Promise.all([
+        const [userData, statsData, subData] = await Promise.all([
           userRes.json(),
-          statsRes.json()
+          statsRes.json(),
+          subRes.json()
         ]);
 
         setUsername(userData.username);
         setStats(statsData);
+        setSubscription(subData);
 
         // Update cache
         localStorage.setItem(cacheKey, JSON.stringify({
@@ -287,6 +294,28 @@ const DashboardHome: React.FC = () => {
           <StatValue>{stats.system_status}</StatValue>
           <StatLabel>System Status</StatLabel>
         </StatCard>
+
+        {subscription && (
+          <StatCard 
+            style={{ cursor: 'pointer', background: subscription.tier !== 'free' ? 'linear-gradient(135deg, rgba(16, 185, 129, 0.1), rgba(59, 130, 246, 0.1))' : undefined }}
+            onClick={() => navigate('/dashboard/pricing')}
+          >
+            <StatIcon>
+              {subscription.tier === 'team' ? <FaUsers /> : subscription.tier === 'pro' ? <FaCrown /> : <FaStar />}
+            </StatIcon>
+            <StatValue style={{ fontSize: '24px', textTransform: 'uppercase' }}>
+              {subscription.tier}
+            </StatValue>
+            <StatLabel>
+              {subscription.commands_used_this_month} / {subscription.limits.max_commands === -1 ? '∞' : subscription.limits.max_commands} commands
+            </StatLabel>
+            {subscription.tier === 'free' && (
+              <div style={{ marginTop: '12px', color: '#10b981', fontSize: '12px', fontWeight: 600 }}>
+                Click to upgrade →
+              </div>
+            )}
+          </StatCard>
+        )}
       </StatsGrid>
 
       <QuickActions>
@@ -305,6 +334,11 @@ const DashboardHome: React.FC = () => {
           <ActionCard href="/dashboard/profile">
             <h3>View Profile</h3>
             <p>Manage your account settings</p>
+          </ActionCard>
+
+          <ActionCard href="/dashboard/pricing">
+            <h3>Upgrade Plan</h3>
+            <p>View subscription tiers</p>
           </ActionCard>
         </ActionsGrid>
       </QuickActions>

@@ -72,3 +72,31 @@ class VMResponse(BaseModel):
 
 class VMTestConnection(BaseModel):
     vm_id: int
+
+# Subscription schemas
+class SubscriptionResponse(BaseModel):
+    id: int
+    user_id: int
+    tier: str  # "free", "pro", "team"
+    status: str  # "active", "canceled", "past_due", "trialing"
+    commands_used_this_month: int
+    current_period_start: Optional[str] = None
+    current_period_end: Optional[str] = None
+    cancel_at_period_end: bool
+    limits: dict  # Contains max_vms, max_commands, etc.
+
+class CheckoutSessionRequest(BaseModel):
+    tier: str  # "pro" or "team"
+
+class CheckoutSessionResponse(BaseModel):
+    session_id: str
+    url: str
+
+class PortalSessionResponse(BaseModel):
+    url: str
+
+class UsageResponse(BaseModel):
+    can_execute: bool
+    commands_used: int
+    commands_limit: int  # -1 for unlimited
+    percentage_used: float

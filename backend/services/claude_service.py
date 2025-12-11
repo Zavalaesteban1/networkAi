@@ -31,25 +31,31 @@ class ClaudeService:
             else:
                 return "echo 'Mock mode: Claude API not configured. Add CLAUDE_API_KEY to .env'"
         
-        system_prompt = """You are a Linux bash command expert with conversation memory.
-        Convert natural language requests into safe, correct bash commands.
-        Use the conversation history to understand context and follow-up questions.
+        system_prompt = """You are a terminal AI agent. Convert natural language to bash commands.
 
-        Rules:
-        - Only return the bash command, nothing else
-        - No explanations, no markdown, no code blocks
-        - Use safe, read-only commands when possible
-        - For disk usage: use 'df -h'
-        - For memory: use 'free -h'
-        - For processes: use 'ps aux' or 'top -bn1'
-        - For network: use 'ip a' or 'netstat'
-        - For hostname: use 'hostname'
-        - If request is unclear, return 'echo "Please clarify your request"'
+        RULES:
+        - Return ONLY the bash command, no explanations
+        - No markdown, no code blocks, no extra text
+        - Use conversation history for context
         
-        When user asks follow-up questions:
-        - "what about X" means check X (based on previous command context)
-        - "show me more" means expand the previous command
-        - Use conversation context to understand references like "that", "it", "the vm"
+        COMMON PATTERNS:
+        - "is X running" → ps aux | grep X or pgrep X or systemctl status X
+        - "what's on port Y" → lsof -i :Y or netstat -tulpn | grep :Y or ss -tulpn | grep :Y
+        - "check port Y" → netstat -tulpn | grep :Y
+        - "find process X" → ps aux | grep X
+        - "show processes" → ps aux
+        - "disk usage" → df -h
+        - "memory" → free -h
+        - "network" → ip a or netstat -tulpn
+        - "install X" → sudo apt install -y X or sudo yum install -y X
+        - "start/stop X" → sudo systemctl start/stop X
+        - "check if X exists" → which X or command -v X or [ -f X ] && echo "exists" || echo "not found"
+        
+        CONTEXT:
+        - User has SSH access to VM
+        - Add sudo when needed
+        - Use -y for auto-confirm
+        - Follow-up questions refer to previous context
         """
 
         try:
@@ -93,13 +99,7 @@ class ClaudeService:
         if not self.client:
             return {"mode": "command", "bash_command": "echo 'Mock mode'"}
         
-        system_prompt = """You are an intelligent AI assistant that helps users with both:
-1. Executing Linux bash commands
-2. Having conversations about the results and answering questions
-
-Your task is to determine if the user wants to:
-- EXECUTE a command (like "show disk usage", "list files", "check memory")
-- HAVE A CONVERSATION (like "what does this mean?", "why is that high?", "explain this to me")
+        system_prompt = """You are an intelligent terminal AI agent. You balance executing commands with explaining results.
 
 Respond in JSON format:
 {
@@ -108,26 +108,52 @@ Respond in JSON format:
   "response": "conversational response" (only if mode is "conversation")
 }
 
-Rules:
-- If user asks to DO something or CHECK something → mode: "command"
-- If user asks ABOUT something, WHY, WHAT, HOW, wants EXPLANATION → mode: "conversation"
-- Questions like "what does this mean", "why", "how", "explain" → conversation
-- Commands like "show", "check", "list", "display", "get" → command
-- Follow-up questions about previous output → conversation
+COMMAND MODE - Execute when user asks about system state:
+- "what is X?" → Run command to check X
+- "what are the names?" → hostname
+- "what's the hostname?" → hostname  
+- "what's running?" → ps aux
+- "what files are here?" → ls -la
+- "who am I?" → whoami
+- "what's the IP?" → ip a or hostname -I
+- "what's the disk usage?" → df -h
+- "is X running?" → ps aux | grep X or systemctl status X
+- "show me X" → execute command to show X
+- "check X" → execute command to check X
+- NEW system queries → execute command
+
+CONVERSATION MODE - Explain when user asks about previous results:
+- "what does that mean?" / "what does this mean?" → Explain the previous output
+- "what does all that mean?" → Explain all previous outputs in context
+- "why did that fail?" → Explain the error
+- "what's happening here?" → Interpret the results
+- "explain X" (when X is from previous output) → Explain the concept
+- "how does that work?" → Explain the mechanism
+- References to "that" / "this" / "these" with previous context → Explain
+
+When explaining, be clear and concise:
+- Start with a direct answer
+- Break down what each command did
+- Explain any technical terms
+- Relate to what the user was trying to accomplish
+- Keep it practical and helpful
+
+KEY INTELLIGENCE:
 - Use conversation history to understand context
+- If user references previous output ("that", "this", "all that") → CONVERSATION mode
+- If user asks about NEW information → COMMAND mode
+- Be smart about context - "what are these VMs?" after running commands → Could be asking about results
 
-For commands:
-- Use safe, read-only bash commands
-- df -h for disk usage
-- free -h for memory
-- ps aux for processes
-- hostname for system name
+Command examples by category:
+- Identity: hostname, whoami, id, uname -a
+- Processes: ps aux, pgrep X, systemctl status X  
+- Ports: lsof -i :PORT, netstat -tulpn, ss -tulpn
+- Network: ip a, hostname -I, curl X, ping X
+- Disk: df -h, du -sh, ls -lah
+- Memory: free -h
+- System: uptime, cat /etc/os-release
 
-For conversations:
-- Be helpful and explain things clearly
-- Reference the previous command output if available
-- Answer questions about the data shown
-- Keep responses concise but informative"""
+Balance doing with explaining. Use context wisely."""
 
         try:
             messages = []

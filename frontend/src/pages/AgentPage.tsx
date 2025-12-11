@@ -45,6 +45,10 @@ const AgentPage: React.FC = () => {
   const [showVMDropdown, setShowVMDropdown] = useState(false);
   const vmDropdownRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  
+  // Multi-VM execution state
+  const [multiVMMode, setMultiVMMode] = useState(false);
+  const [selectedVMs, setSelectedVMs] = useState<number[]>([]);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -246,42 +250,102 @@ const AgentPage: React.FC = () => {
         headers['Authorization'] = `Bearer ${token}`;
       }
 
-      // Call backend API with session ID and VM ID for conversation continuity
-      const response = await fetch(`${API_URL}/execute`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ 
-          command: input,
-          session_id: sessionId,
-          vm_id: selectedVM  // Include selected VM ID
-        }),
-      });
+      // Multi-VM execution
+      if (multiVMMode && selectedVMs.length > 0) {
+        const response = await fetch(`${API_URL}/execute-multi`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            command: input,
+            vm_ids: selectedVMs,
+            session_id: sessionId
+          }),
+        });
 
-      const data = await response.json();
+        const data = await response.json();
 
-      // Detect if this is a conversation or command execution
-      const isConversation = data.status === 'conversation' || !data.bash_command;
+        if (data.mode === 'conversation') {
+          const assistantMessage: Message = {
+            role: 'assistant',
+            content: data.response,
+            isConversation: true,
+          };
+          setMessages((prev) => [...prev, assistantMessage]);
+        } else {
+          // Show multi-VM results - clean terminal style
+          const results = data.results || [];
+          let combinedContent = '';
 
-      // Combine output and error for display
-      let content = data.output || '';
-      if (data.error) {
-        content = content ? `${content}\n\nError: ${data.error}` : data.error;
+          results.forEach((result: any, index: number) => {
+            // VM header
+            combinedContent += `[${result.vm_name}]\n`;
+            combinedContent += `$ ${data.bash_command}\n\n`;
+            
+            // Output
+            if (result.output) {
+              combinedContent += result.output.trim();
+            }
+            if (result.error) {
+              combinedContent += `\nError: ${result.error}`;
+            }
+            if (!result.output && !result.error) {
+              combinedContent += '(No output)';
+            }
+            
+            // Separator between VMs
+            if (index < results.length - 1) {
+              combinedContent += `\n\n`;
+            }
+          });
+
+          const assistantMessage: Message = {
+            role: 'assistant',
+            content: combinedContent,
+            command: data.bash_command,
+            isConversation: false,
+          };
+          setMessages((prev) => [...prev, assistantMessage]);
+        }
+      } else {
+        // Single VM execution (original logic)
+        const response = await fetch(`${API_URL}/execute`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ 
+            command: input,
+            session_id: sessionId,
+            vm_id: selectedVM
+          }),
+        });
+
+        const data = await response.json();
+
+        // Detect if this is a conversation or command execution
+        const isConversation = data.status === 'conversation' || !data.bash_command;
+
+        // Combine output and error for display
+        let content = data.output || '';
+        if (data.error) {
+          content = content ? `${content}\n\nError: ${data.error}` : data.error;
+        }
+        if (!content) {
+          content = 'Command executed (no output)';
+        }
+
+        const assistantMessage: Message = {
+          role: 'assistant',
+          content: content,
+          command: data.bash_command || undefined,
+          isConversation: isConversation,
+        };
+
+        setMessages((prev) => [...prev, assistantMessage]);
       }
-      if (!content) {
-        content = 'Command executed (no output)';
-      }
-
-      const assistantMessage: Message = {
-        role: 'assistant',
-        content: content,
-        command: data.bash_command || undefined,
-        isConversation: isConversation,
-      };
-
-      setMessages((prev) => [...prev, assistantMessage]);
       
       // Refresh saved sessions list (force refresh to show new data)
-      loadSavedSessions(true);
+      if (!multiVMMode) {
+        loadSavedSessions(true);
+      }
     } catch (error) {
       const errorMessage: Message = {
         role: 'assistant',
@@ -632,13 +696,6 @@ const AgentPage: React.FC = () => {
                       : 'bg-gray-900 text-white border-green-500/30'
                   }`}
                 >
-                  {/* Show command box only for command executions */}
-                  {msg.command && !msg.isConversation && (
-                    <div className="bg-black/50 p-2 rounded mb-3 font-mono text-sm text-green-400 border border-green-500/30">
-                      $ {msg.command}
-                    </div>
-                  )}
-                  
                   {/* Conversation indicator for AI responses */}
                   {msg.isConversation && msg.role === 'assistant' && (
                     <div className="flex items-center gap-2 mb-3 text-green-400 text-xs font-semibold">
@@ -726,10 +783,13 @@ const AgentPage: React.FC = () => {
             {loading && (
               <div className="flex justify-start">
                 <div className="bg-gray-900 border border-green-500/30 rounded-lg p-4">
-                  <div className="flex space-x-2">
-                    <div className="w-2 h-2 bg-green-500 rounded-full animate-bounce"></div>
-                    <div className="w-2 h-2 bg-green-500 rounded-full animate-bounce" style={{ animationDelay: '0.1s' }}></div>
-                    <div className="w-2 h-2 bg-green-500 rounded-full animate-bounce" style={{ animationDelay: '0.2s' }}></div>
+                  <div className="flex items-center gap-3">
+                    <div className="flex space-x-1">
+                      <div className="w-2 h-2 bg-green-500 rounded-full animate-bounce"></div>
+                      <div className="w-2 h-2 bg-green-500 rounded-full animate-bounce" style={{ animationDelay: '0.1s' }}></div>
+                      <div className="w-2 h-2 bg-green-500 rounded-full animate-bounce" style={{ animationDelay: '0.2s' }}></div>
+                    </div>
+                    {/*<span className="text-gray-400 font-mono text-sm">generating...</span>*/}
                   </div>
                 </div>
               </div>
@@ -743,21 +803,75 @@ const AgentPage: React.FC = () => {
         {/* Input Form */}
         <div className="border-t border-green-500/20 bg-black/80 p-4">
           <div className="max-w-4xl w-full mx-auto">
+            {/* Multi-VM Mode Toggle */}
+            {vms.length > 1 && (
+              <div className="mb-3 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const newMode = !multiVMMode;
+                    setMultiVMMode(newMode);
+                    if (!newMode) {
+                      setSelectedVMs([]);
+                    } else {
+                      setSelectedVMs(vms.map(vm => vm.id));
+                    }
+                  }}
+                  className={`px-3 py-1.5 rounded font-mono text-xs border transition ${
+                    multiVMMode
+                      ? 'bg-green-500/20 border-green-500 text-green-400'
+                      : 'bg-gray-900 border-green-500/30 text-gray-400 hover:border-green-500'
+                  }`}
+                >
+                  {multiVMMode ? `Multi-VM (${selectedVMs.length})` : 'Multi-VM Mode'}
+                </button>
+
+                {/* VM Selection Pills */}
+                {multiVMMode && (
+                   <>
+                    {vms.map((vm) => (
+                      <button
+                        key={vm.id}
+                        type="button"
+                        onClick={() => {
+                          if (selectedVMs.includes(vm.id)) {
+                            setSelectedVMs(selectedVMs.filter(id => id !== vm.id));
+                          } else {
+                            setSelectedVMs([...selectedVMs, vm.id]);
+                          }
+                        }}
+                        className={`px-3 py-1.5 rounded font-mono text-xs border transition ${
+                          selectedVMs.includes(vm.id)
+                            ? 'bg-green-500/20 border-green-500 text-green-400'
+                            : 'bg-gray-900 border-gray-700 text-gray-500 hover:border-green-500/50'
+                        }`}
+                      >
+                        {vm.name}
+                      </button>
+                    ))}
+                  </>
+                )}
+              </div>
+            )}
+
             <form onSubmit={handleSubmit} className="flex gap-2">
               <input
                 type="text"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="Execute commands or ask questions... (e.g., 'show disk usage' or 'what does this mean?')"
+                placeholder={multiVMMode 
+                  ? `Execute on ${selectedVMs.length} VM(s)... (e.g., 'check disk space')`
+                  : "Execute commands or ask questions... (e.g., 'show disk usage' or 'what does this mean?')"
+                }
                 className="flex-1 bg-gray-900 border border-green-500/30 rounded-lg px-4 py-3 text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-green-500"
-                disabled={loading}
+                disabled={loading || (multiVMMode && selectedVMs.length === 0)}
               />
               <button
                 type="submit"
-                disabled={loading || !input.trim()}
+                disabled={loading || !input.trim() || (multiVMMode && selectedVMs.length === 0)}
                 className="bg-green-500 text-black px-6 py-3 rounded-lg font-medium hover:bg-green-400 disabled:opacity-50 disabled:cursor-not-allowed transition"
               >
-                Send
+                {multiVMMode ? `Send to ${selectedVMs.length} VMs` : 'Send'}
               </button>
             </form>
           </div>
